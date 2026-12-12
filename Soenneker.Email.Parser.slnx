@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/.github/">
+    <File Path=".github/renovate.json" />
+  </Folder>
+  <Folder Name="/.github/workflows/">
+    <File Path=".github/workflows/build-and-test.yml" />
+    <File Path=".github/workflows/codeql.yml" />
+  </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Soenneker.Email.Parser.Benchmarks/Soenneker.Email.Parser.Benchmarks.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Soenneker.Email.Parser/Soenneker.Email.Parser.csproj" />
+  </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/Soenneker.Email.Parser.Tests/Soenneker.Email.Parser.Tests.csproj" />
+  </Folder>
+</Solution>
