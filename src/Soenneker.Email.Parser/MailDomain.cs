@@ -7,17 +7,27 @@ internal static class MailDomain
 {
     private static readonly SearchValues<char> Ldh = SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-");
 
+    private static readonly SearchValues<char> Simple = SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.");
+
     internal static bool IsValid(ReadOnlySpan<char> domain, bool allowInternational, bool allowSingle, int localBytes, ref bool international)
     {
-        if (!allowSingle && !domain.Contains('.'))
-            return false;
+        if (domain.Length <= 63 && !domain.ContainsAnyExcept(Simple))
+            return domain[0] != '.' && domain[^1] != '.' && (allowSingle || domain.Contains('.')) && domain.IndexOf("..") < 0;
+        return CheckLabels(domain, allowInternational, allowSingle, localBytes, ref international);
+    }
 
+    internal static bool CheckLabels(ReadOnlySpan<char> domain, bool allowInternational, bool allowSingle, int localBytes, ref bool international)
+    {
         int asciiBytes = domain.Length;
         int wireBytes = domain.Length + localBytes + 1;
         bool rtl = false, bidiViolation = false;
-        foreach (Range range in domain.Split('.'))
+        ReadOnlySpan<char> remaining = domain;
+        while (true)
         {
-            ReadOnlySpan<char> label = domain[range];
+            int end = remaining.IndexOf('.');
+            if (end < 0 && remaining.Length == domain.Length && !allowSingle)
+                return false;
+            ReadOnlySpan<char> label = end < 0 ? remaining : remaining[..end];
             if (label.IsEmpty || label[0] == '-' || label[^1] == '-')
                 return false;
 
@@ -28,23 +38,27 @@ internal static class MailDomain
             {
                 if (label.Length > 63)
                     return false;
-                if (!ace)
+                if (ace)
                 {
-                    bidiViolation |= char.IsAsciiDigit(label[0]);
-                    continue;
+                    if (!Idna.CheckLabel(label, true, false, ref asciiBytes, ref wireBytes, ref rtl, ref bidiViolation))
+                        return false;
                 }
+                else
+                    bidiViolation |= char.IsAsciiDigit(label[0]);
             }
             else
             {
                 if (!allowInternational || ace || char.IsAscii(label[other]))
                     return false;
                 international = true;
-                if (domain.Length <= 30 && Idna.IsSimpleLabel(label, ref rtl))
-                    continue;
+                if (!(domain.Length <= 30 && Idna.IsSimpleLabel(label, ref rtl)) &&
+                    !Idna.CheckLabel(label, false, domain.Length <= 30, ref asciiBytes, ref wireBytes, ref rtl, ref bidiViolation))
+                    return false;
             }
 
-            if (!Idna.CheckLabel(label, ace, domain.Length <= 30, ref asciiBytes, ref wireBytes, ref rtl, ref bidiViolation))
-                return false;
+            if (end < 0)
+                break;
+            remaining = remaining[(end + 1)..];
         }
 
         return asciiBytes <= 253 && wireBytes <= 254 && !(rtl && bidiViolation);

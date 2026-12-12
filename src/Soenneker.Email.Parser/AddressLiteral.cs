@@ -6,55 +6,71 @@ internal static class AddressLiteral
 {
     internal static bool IsValid(ReadOnlySpan<char> text)
     {
-        if (!text.StartsWith("IPv6:", StringComparison.OrdinalIgnoreCase))
+        if (text.Length < 7)
+            return false;
+        if (char.IsAsciiDigit(text[0]))
             return IPv4(text);
+        if (!text.StartsWith("IPv6:", StringComparison.OrdinalIgnoreCase))
+            return false;
 
-        text = text[5..];
-        int gap = text.IndexOf("::");
-        if (gap < 0)
-            return Groups(text, true) == 8;
+        ReadOnlySpan<char> ip = text[5..];
+        int start = 0, groups = 0;
+        bool compressed = ip.StartsWith("::");
+        if (compressed)
+            start = 2;
 
-        int left = gap == 0 ? 0 : Groups(text[..gap], false);
-        int right = gap + 2 == text.Length ? 0 : Groups(text[(gap + 2)..], true);
-        return left >= 0 && right >= 0 && left + right < 8;
-    }
-
-    private static int Groups(ReadOnlySpan<char> text, bool allowIPv4)
-    {
-        int count = 0;
-        foreach (Range segment in text.Split(':'))
+        while (start < ip.Length)
         {
-            ReadOnlySpan<char> group = text[segment];
-            if (allowIPv4 && segment.End.Value == text.Length && group.Contains('.'))
-                return IPv4(group) ? count + 2 : -1;
-            if (group.Length is 0 or > 4)
-                return -1;
-            foreach (char c in group)
-                if (!char.IsAsciiHexDigit(c))
-                    return -1;
-            count++;
+            int end = start;
+            while (end < ip.Length && char.IsAsciiHexDigit(ip[end]))
+                end++;
+            if (end == start || end - start > 4)
+                return false;
+            if (end < ip.Length && ip[end] == '.')
+            {
+                if (!IPv4(ip[start..]))
+                    return false;
+                groups += 2;
+                break;
+            }
+
+            groups++;
+            if (end == ip.Length)
+                break;
+            if (ip[end] != ':' || end + 1 == ip.Length)
+                return false;
+            start = end + 1;
+            if (ip[start] == ':')
+            {
+                if (compressed)
+                    return false;
+                compressed = true;
+                start++;
+            }
         }
-        return count;
+        return compressed ? groups < 8 : groups == 8;
     }
 
     private static bool IPv4(ReadOnlySpan<char> text)
     {
-        int count = 0;
-        foreach (Range segment in text.Split('.'))
+        if ((uint)(text.Length - 7) > 8)
+            return false;
+        int count = 0, value = 0, digits = 0;
+        foreach (char c in text)
         {
-            ReadOnlySpan<char> octet = text[segment];
-            if (++count > 4 || octet.Length is 0 or > 3)
-                return false;
-            int value = 0;
-            foreach (char c in octet)
+            if (char.IsAsciiDigit(c))
             {
-                if (!char.IsAsciiDigit(c))
+                if (++digits > 3)
                     return false;
                 value = value * 10 + c - '0';
             }
-            if (value > 255)
-                return false;
+            else
+            {
+                if (c != '.' || digits == 0 || value > 255 || ++count > 3)
+                    return false;
+                digits = value = 0;
+            }
         }
-        return count == 4;
+        return count == 3 && digits != 0 && value <= 255;
     }
 }

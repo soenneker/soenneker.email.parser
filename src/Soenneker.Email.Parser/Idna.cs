@@ -18,8 +18,11 @@ internal static class Idna
     // fits even at three UTF-8 octets per unit plus a 64-octet local part.
     internal static bool IsSimpleLabel(ReadOnlySpan<char> label, ref bool rtlDomain)
     {
-        if (label.Length > 11 || (label.Length >= 4 && label[2] == '-' && label[3] == '-'))
+        if (label.Length >= 4 && label[2] == '-' && label[3] == '-')
             return false;
+
+        if (label.Length > 11)
+            return char.IsAsciiLetterLower(label[0]) && IsSimpleMixedLabel(label);
 
         int direction = Canonical.Properties(label[0]) & 7;
         if (direction is not (L or R))
@@ -41,11 +44,33 @@ internal static class Idna
         return true;
     }
 
+    // A few non-ASCII letters embedded in an otherwise ASCII label.
+    // The caller already checked the endpoints and the short-domain bound.
+    private static bool IsSimpleMixedLabel(ReadOnlySpan<char> label)
+    {
+        int upper = 5 + label.Length;
+        foreach (char c in label)
+        {
+            if (char.IsAscii(c))
+            {
+                if (!char.IsAsciiLetterLower(c) && c != '-')
+                    return false;
+                continue;
+            }
+
+            upper += 7;
+            int flags = Canonical.Properties(c);
+            if (upper > 63 || (flags & (Mark | 7)) != L || flags >= 2048)
+                return false;
+        }
+        return true;
+    }
+
     internal static bool CheckLabel(ReadOnlySpan<char> label, bool ace, bool shortDomain, ref int asciiBytes, ref int wireBytes,
         ref bool rtlDomain, ref bool bidiViolation)
     {
-        // Every scalar requires at least one octet in the encoded label.
-        Span<int> points = stackalloc int[63];
+        // Each scalar needs at least one octet after the four-octet ACE prefix.
+        Span<int> points = stackalloc int[59];
         int count = 0;
         if (ace)
         {
@@ -58,11 +83,23 @@ internal static class Idna
             ReadOnlySpan<char> remaining = label;
             while (!remaining.IsEmpty)
             {
-                if (count == points.Length || Rune.DecodeFromUtf16(remaining, out Rune rune, out int length) != OperationStatus.Done)
+                if (count == points.Length)
                     return false;
-                wireBytes += rune.Utf8SequenceLength - length;
-                points[count++] = rune.Value;
-                remaining = remaining[length..];
+                char c = remaining[0];
+                if (!char.IsSurrogate(c))
+                {
+                    wireBytes += c < 128 ? 0 : c < 2048 ? 1 : 2;
+                    points[count++] = c;
+                    remaining = remaining[1..];
+                }
+                else
+                {
+                    if (Rune.DecodeFromUtf16(remaining, out Rune rune, out int length) != OperationStatus.Done)
+                        return false;
+                    wireBytes += 2;
+                    points[count++] = rune.Value;
+                    remaining = remaining[length..];
+                }
             }
         }
 
@@ -70,10 +107,9 @@ internal static class Idna
         if (points[0] == '-' || points[^1] == '-' || (count >= 4 && points[2] == '-' && points[3] == '-'))
             return false;
 
-        Span<int> properties = stackalloc int[count];
-        bool japanese = false;
-        bool rtl = false, latin = false, en = false, an = false;
-        int last = 0, combined = 0;
+        Span<int> properties = stackalloc int[59];
+        properties = properties[..count];
+        int last = 0, combined = 0, directions = 0;
         for (int i = 0; i < count; i++)
         {
             int cp = points[i];
@@ -82,26 +118,25 @@ internal static class Idna
             if ((flags & 7) == 0 || (i == 0 && (flags & Mark) != 0))
                 return false;
             properties[i] = flags;
-            japanese |= (flags & Script) == Japanese;
             int direction = flags & 7;
-            rtl |= direction is R or AN;
-            latin |= direction == L;
-            en |= direction == EN;
-            an |= direction == AN;
+            directions |= 1 << direction;
             if (direction != NSM)
                 last = direction;
         }
 
-        if (combined >= 4096 && !Canonical.IsNfc(points))
+        if (combined >= 4096 && !Canonical.IsNfc(points, properties))
             return false;
 
+        bool rtl = (directions & ((1 << R) | (1 << AN))) != 0;
+        bool latin = (directions & (1 << L)) != 0;
+        const int digits = (1 << EN) | (1 << AN);
         rtlDomain |= rtl;
         int first = properties[0] & 7;
         bidiViolation |= rtl
-            ? first != R || latin || (en && an) || last is not (R or EN or AN)
+            ? first != R || latin || (directions & digits) == digits || last is not (R or EN or AN)
             : first != L || last is not (L or EN);
 
-        if ((combined & 2048) != 0 && !CheckContext(points, properties, japanese))
+        if ((combined & 2048) != 0 && !CheckContext(points, properties))
             return false;
 
         if (ace)
@@ -118,12 +153,14 @@ internal static class Idna
         return encoded <= 63;
     }
 
-    private static bool CheckContext(ReadOnlySpan<int> points, ReadOnlySpan<int> properties, bool japanese)
+    private static bool CheckContext(ReadOnlySpan<int> points, ReadOnlySpan<int> properties)
     {
         int count = points.Length;
         bool arabicDigits = false, extendedDigits = false;
         for (int i = 0; i < count; i++)
         {
+            if ((properties[i] & 2048) == 0)
+                continue;
             arabicDigits |= points[i] is >= 0x660 and <= 0x669;
             extendedDigits |= points[i] is >= 0x6F0 and <= 0x6F9;
             bool valid = points[i] switch
@@ -131,7 +168,7 @@ internal static class Idna
                 0xB7 => i > 0 && i + 1 < count && points[i - 1] == 'l' && points[i + 1] == 'l',
                 0x375 => i + 1 < count && (properties[i + 1] & Script) == Greek,
                 0x5F3 or 0x5F4 => i > 0 && (properties[i - 1] & Script) == Hebrew,
-                0x30FB => japanese,
+                0x30FB => HasJapanese(properties),
                 0x200D => i > 0 && (properties[i - 1] & Virama) != 0,
                 0x200C => ValidJoin(properties, i),
                 _ => true
@@ -141,6 +178,14 @@ internal static class Idna
         }
 
         return !(arabicDigits && extendedDigits);
+    }
+
+    private static bool HasJapanese(ReadOnlySpan<int> properties)
+    {
+        foreach (int flags in properties)
+            if ((flags & Script) == Japanese)
+                return true;
+        return false;
     }
 
     private static bool ValidJoin(ReadOnlySpan<int> flags, int i)

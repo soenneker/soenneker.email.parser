@@ -12,13 +12,27 @@ internal static class Canonical
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int Properties(int cp)
     {
-        if (cp < 128)
-            return char.IsAsciiLetterLower((char)cp) ? 1 : char.IsAsciiDigit((char)cp) ? 3 : cp == '-' ? 6 : 0;
         int page = UnicodeData.Pages[cp >> 8];
         return UnicodeData.Properties[UnicodeData.Offsets[(page << 8) | (cp & 255)]];
     }
 
-    internal static bool IsNfc(ReadOnlySpan<int> input)
+    internal static bool IsNfc(ReadOnlySpan<int> input, ReadOnlySpan<int> properties)
+    {
+        // NFC_QC=Yes for every scalar and ordered combining classes prove NFC.
+        int previousClass = 0;
+        foreach (int flags in properties)
+        {
+            int current = flags >> 13;
+            if (current != 0 && previousClass > current)
+                return false;
+            if ((flags & 4096) != 0)
+                return CheckComposition(input);
+            previousClass = current;
+        }
+        return true;
+    }
+
+    private static bool CheckComposition(ReadOnlySpan<int> input)
     {
         // Canonically decompose and order non-starters. The data generator
         // verifies the maximum four-scalar expansion for this Unicode version.
