@@ -16,7 +16,7 @@ public readonly ref struct EmailAddress
     public ReadOnlySpan<char> LocalPart { get; }
 
     /// <summary>The original domain, including brackets for an address literal.</summary>
-    public ReadOnlySpan<char> Domain { get; }
+    public ReadOnlySpan<char> Domain { get; } 
 
     /// <summary>The last DNS label, or an empty span for address literals.</summary>
     public ReadOnlySpan<char> TopLevelDomain => IsAddressLiteral ? default : Domain[(Domain.LastIndexOf('.') + 1)..];
