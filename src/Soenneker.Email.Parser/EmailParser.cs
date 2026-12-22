@@ -144,8 +144,7 @@ public static class EmailParser
         if ((dots & (edges | (dots << 1))) != 0)
             return false;
 
-        // Only alphanumerics and dots bypass the domain parser. Hyphens
-        // still require edge and ACE-prefix checks.
+        // Domain punctuation needs additional checks, even when valid in a local part.
         ulong unusual = (ulong.MaxValue >> (64 - email.Length)) & ~(ordinary | dots | separators | (punctuation & ~domain));
         int bytes = at;
         if ((unusual & ~domain) != 0)
@@ -158,8 +157,17 @@ public static class EmailParser
             international = bytes != at;
         }
 
-        if ((unusual & domain) == 0)
+        ulong special = unusual & domain;
+        if (special == 0)
             return single || (domain & dots) != 0;
+
+        // One internal hyphen cannot form an xn-- prefix. The entire host fits
+        // within 62 characters here, so every label is within the DNS limit.
+        if (BitOperations.IsPow2(special) && email[BitOperations.TrailingZeroCount(special)] == '-')
+        {
+            ulong boundaries = edges | (dots << 1) | (dots >> 1);
+            return (special & boundaries) == 0 && (single || (domain & dots) != 0);
+        }
 
         ReadOnlySpan<char> host = email[(at + 1)..];
         if (host[0] == '[')

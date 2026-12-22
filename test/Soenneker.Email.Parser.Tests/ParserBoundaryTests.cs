@@ -90,4 +90,18 @@ public sealed class ParserBoundaryTests
         if (EmailParser.IsValid(text))
             throw new Exception($"Unexpectedly accepted {text}.");
     }
+
+    [Test]
+    public void Domain_hyphens_must_be_inside_a_label()
+    {
+        if (!EmailParser.IsValid("user@my-company.org") ||
+            !EmailParser.IsValid("a-b@example.co-uk") ||
+            !EmailParser.IsValid("user@my-company", allowTopLevelDomains: true) ||
+            EmailParser.IsValid("user@my-company") ||
+            EmailParser.IsValid("user@-example.org") ||
+            EmailParser.IsValid("user@example-.org") ||
+            EmailParser.IsValid("user@example.-org") ||
+            EmailParser.IsValid("user@example.org-"))
+            throw new Exception("Incorrect hyphen boundary.");
+    }
 }
